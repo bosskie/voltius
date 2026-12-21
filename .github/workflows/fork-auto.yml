@@ -1,0 +1,163 @@
+name: fork-auto
+
+# Watches VoltiusApp/voltius for new releases. For each new vX.Y.Z tag it builds
+# that release with this fork's patches (fork/apply-patches.py: no private vault
+# limit, no official auto-updates) and publishes unsigned Windows and macOS
+# installers as a release named fork-vX.Y.Z on this repository.
+# Nothing is pushed to this repo's code, so no personal access token is needed.
+
+on:
+  schedule:
+    - cron: '17 */6 * * *'   # every 6 hours
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Voltius tag to build (empty = latest release)'
+        required: false
+        default: ''
+      force:
+        description: 'Build even if a fork release for this tag exists'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+env:
+  UPSTREAM: VoltiusApp/voltius
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.pick.outputs.tag }}
+      build: ${{ steps.pick.outputs.build }}
+    steps:
+      - name: Find the newest Voltius release and whether it is built
+        id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WANT: ${{ inputs.tag }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          tag="$WANT"
+          if [ -z "$tag" ]; then
+            tag=$(git ls-remote --tags --refs "https://github.com/$UPSTREAM" 'v*' \
+              | sed 's#.*refs/tags/##' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          fi
+          [ -n "$tag" ] || { echo "::error::No Voltius release tag found"; exit 1; }
+          built=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 200 --json tagName -q '.[].tagName' | grep -c "^fork-$tag\(-\|$\)" || true)
+          build=true
+          if [ "$built" != "0" ] && [ "$FORCE" != "true" ]; then build=false; fi
+          echo "Latest Voltius: $tag | already built: $built | build: $build"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: windows-latest, target: x86_64-pc-windows-msvc, args: '' }
+          - { platform: macos-latest, target: aarch64-apple-darwin, args: '--target aarch64-apple-darwin' }
+          - { platform: macos-latest, target: x86_64-apple-darwin, args: '--target x86_64-apple-darwin' }
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - name: Check out the Voltius release
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.UPSTREAM }}
+          ref: ${{ needs.check.outputs.tag }}
+
+      - name: Check out this fork's patch script
+        uses: actions/checkout@v4
+        with:
+          path: .fork
+          sparse-checkout: fork
+
+      - name: Apply the fork patches
+        shell: bash
+        run: python3 .fork/fork/apply-patches.py . && rm -rf .fork
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: pnpm
+
+      - name: Read the Rust toolchain
+        id: rust
+        shell: bash
+        run: echo "channel=$(sed -nE 's/^channel[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.rust.outputs.channel }}
+          targets: ${{ matrix.target }}
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+          workspaces: '. -> target'
+
+      - name: Install frontend dependencies
+        run: pnpm install
+
+      - name: Build the voltius-cli sidecar
+        shell: bash
+        run: bash scripts/stage-cli-sidecar.sh ${{ matrix.target }}
+
+      - name: Build the app
+        uses: tauri-apps/tauri-action@v0
+        env:
+          VOLTIUS_REQUIRE_SEEDED_PLUGINS: "1"
+        with:
+          args: ${{ matrix.args }} --config src-tauri/tauri.release.conf.json --config src-tauri/tauri.dryrun.conf.json
+
+      - name: Collect the installers
+        shell: bash
+        run: |
+          case "${{ matrix.args }}" in
+            *--target*) dir="target/${{ matrix.target }}/release/bundle" ;;
+            *) dir="target/release/bundle" ;;
+          esac
+          mkdir out
+          for f in "$dir"/nsis/*.exe "$dir"/msi/*.msi "$dir"/dmg/*.dmg; do
+            [ -f "$f" ] || continue
+            b="$(basename "$f")"
+            cp "$f" "out/${b%.*}-${{ matrix.target }}.${b##*.}"
+          done
+          ls -l out
+          [ -n "$(ls out)" ] || { echo "::error::No installer was built"; exit 1; }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installers-${{ matrix.target }}
+          path: out/*
+          if-no-files-found: error
+
+  release:
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: installers-*
+          path: out
+          merge-multiple: true
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.check.outputs.tag }}
+        run: |
+          rel="fork-$TAG"
+          if gh release view "$rel" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            rel="fork-$TAG-$(date -u +%Y%m%d%H%M)"
+          fi
+          gh release create "$rel" out/* --repo "$GITHUB_REPOSITORY" \
+            --title "Voltius ${TAG#v} (fork, no vault limit)" \
+            --notes "Voltius $TAG from https://github.com/$UPSTREAM/releases/tag/$TAG, built with this fork's patches: private vault limit removed, official auto-updates turned off. Unsigned: on Windows click More info > Run anyway; on macOS right-click the app > Open the first time, or run: xattr -dr com.apple.quarantine /Applications/Voltius.app"
