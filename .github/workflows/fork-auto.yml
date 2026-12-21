@@ -10,6 +10,9 @@ name: fork-auto
 on:
   schedule:
     - cron: '17 */6 * * *'   # every 6 hours
+  push:
+    branches: [main]
+    paths: ['fork/apply-patches.py']   # patch changed: rebuild the latest release
   workflow_dispatch:
     inputs:
       tag:
@@ -39,7 +42,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           WANT: ${{ inputs.tag }}
-          FORCE: ${{ inputs.force }}
+          FORCE: ${{ github.event_name == 'push' || inputs.force }}
         run: |
           tag="$WANT"
           if [ -z "$tag" ]; then
