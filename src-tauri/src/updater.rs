@@ -274,9 +274,19 @@ async fn check_for_update(handle: &AppHandle, download: bool) {
     }
 }
 
+/// Fork builds stay on this fork: updates come from merging upstream and rebuilding.
+#[cfg(desktop)]
+const FORK_DISABLE_UPDATES: bool = true;
+
 #[cfg(desktop)]
 async fn run_check(handle: &AppHandle, state: &UpdaterState, download: bool) -> Result<(), String> {
     use tauri_plugin_updater::UpdaterExt;
+
+    // Fork: never pull official builds, which would bring the vault limit back.
+    if FORK_DISABLE_UPDATES {
+        state.set(handle, UpdaterEvent::UpToDate);
+        return Ok(());
+    }
 
     if state.pending_version().is_none() {
         state.set(handle, UpdaterEvent::Checking);
