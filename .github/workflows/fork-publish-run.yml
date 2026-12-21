@@ -1,0 +1,53 @@
+name: fork-publish-run
+
+# Publishes installers from an already finished build run as a release.
+# Triggered by changing fork/publish-run.env (RUN_ID, TAG).
+
+on:
+  push:
+    branches: [main]
+    paths: ['fork/publish-run.env']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: fork
+
+      - name: Read the run to publish
+        run: cat fork/publish-run.env >> "$GITHUB_ENV"
+
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ env.RUN_ID }}
+          github-token: ${{ github.token }}
+          pattern: ${{ env.ARTIFACTS }}
+          path: dist
+
+      - name: Collect the installers
+        run: |
+          mkdir out
+          for d in dist/*; do
+            t="${d#dist/}"; t="${t#desktop-}"
+            find "$d" -type f \( -name '*.exe' -o -name '*.msi' -o -name '*.dmg' \) | while read -r f; do
+              b="$(basename "$f")"
+              cp "$f" "out/${b%.*}-${t}.${b##*.}"
+            done
+          done
+          ls -l out
+          [ -n "$(ls out)" ] || { echo "::error::No installers found"; exit 1; }
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "fork-$TAG" out/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Voltius ${TAG#v} (fork, no vault limit)" \
+            --notes "Voltius $TAG built with this fork's patches: private vault limit removed, official auto-updates turned off. Unsigned: on Windows click More info > Run anyway; on macOS right-click the app > Open the first time, or run: xattr -dr com.apple.quarantine /Applications/Voltius.app"
