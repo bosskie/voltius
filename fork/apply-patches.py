@@ -5,7 +5,6 @@ Usage: python3 apply-patches.py <voltius-source-dir>
 
 1. Removes the private vault limit (useVaultLimitReached always returns false).
 2. Turns off official auto-updates, which would replace this build.
-3. Makes the Settings window at least 80% of the app window.
 
 Exits with an error if Voltius changed the code so a patch no longer applies,
 so the build fails loudly instead of shipping an unpatched app.
@@ -63,18 +62,7 @@ def updater(s):
     return s[: m.start()] + const + m.group(1) + m.group(2) + guard + s[m.end():]
 
 
-def settings_size(s):
-    # At least 80% of the window in both directions; small windows keep the 92%/88% cap.
-    if "max(min(60rem" in s:
-        return s
-    old_w, old_h = 'width: "min(60rem, 92vw)"', 'height: "min(38.667rem, 88vh)"'
-    if old_w not in s or old_h not in s:
-        return None
-    return s.replace(old_w, 'width: "max(min(60rem, 92vw), 80vw)"', 1).replace(old_h, 'height: "max(min(38.667rem, 88vh), 80vh)"', 1)
-
-
 patch("src/components/shared/VaultLimitModal.tsx", vault_limit)
-patch("src/components/settings/SettingsModal.tsx", settings_size)
 patch("src-tauri/src/updater.rs", updater)
 
 if errors:

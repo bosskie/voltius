@@ -3,7 +3,7 @@ name: fork-auto
 # Watches VoltiusApp/voltius for new releases. For each new vX.Y.Z tag it builds
 # that release with this fork's patches (fork/apply-patches.py: no private vault
 # limit, no official auto-updates) and publishes unsigned Windows
-# (.exe/.msi) and Apple Silicon macOS (.dmg)
+# (.exe) and Apple Silicon macOS (.dmg)
 # installers as a release named fork-vX.Y.Z on this repository.
 # Nothing is pushed to this repo's code, so no personal access token is needed.
 
@@ -64,7 +64,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { platform: windows-latest, target: x86_64-pc-windows-msvc, args: '' }
+          - { platform: windows-latest, target: x86_64-pc-windows-msvc, args: '--bundles nsis' }
           - { platform: macos-latest, target: aarch64-apple-darwin, args: '--target aarch64-apple-darwin' }
     runs-on: ${{ matrix.platform }}
     steps:
@@ -128,7 +128,7 @@ jobs:
             *) dir="target/release/bundle" ;;
           esac
           mkdir out
-          for f in "$dir"/nsis/*.exe "$dir"/msi/*.msi "$dir"/dmg/*.dmg; do
+          for f in "$dir"/nsis/*.exe "$dir"/dmg/*.dmg; do
             [ -f "$f" ] || continue
             b="$(basename "$f")"
             cp "$f" "out/${b%.*}-${{ matrix.target }}.${b##*.}"
